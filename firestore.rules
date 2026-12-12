@@ -1,0 +1,75 @@
+rules_version = '2';
+
+// VIORA Shop — Firestore security rules
+// Seller = anyone whose UID has a document in /admins (you create it by hand in the console).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function isSeller() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    match /admins/{uid} {
+      allow read: if isMe(uid);
+      allow write: if false;                       // console only
+    }
+
+    match /settings/{id} {
+      allow read: if true;
+      allow write: if isSeller();
+    }
+
+    match /products/{id} {
+      allow read: if true;
+      allow create, delete: if isSeller();
+      // Customers may only change stock/sold (placing or cancelling an order), never price or details.
+      allow update: if isSeller()
+        || (signedIn() && onlyChanged(['stock', 'sold'])
+            && request.resource.data.stock is int && request.resource.data.stock >= 0);
+    }
+
+    match /posts/{id} {
+      allow read: if true;
+      allow write: if isSeller();
+    }
+
+    match /notifs/{id} {
+      allow read: if isSeller() || resource.data.uid == '*' || (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if isSeller();
+    }
+
+    match /users/{uid} {
+      allow read: if isMe(uid) || isSeller();
+      allow create, update: if isMe(uid);
+      allow delete: if false;
+    }
+
+    match /orders/{id} {
+      allow read: if isSeller() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'Placed'
+        && request.resource.data.paid == false
+        && request.resource.data.total is number && request.resource.data.total >= 0;
+      // Customers can only cancel a Placed order or confirm receipt of an order that is out for delivery.
+      allow update: if isSeller()
+        || (signedIn() && resource.data.uid == request.auth.uid
+            && onlyChanged(['status', 'history', 'paid'])
+            && ((resource.data.status == 'Placed' && request.resource.data.status == 'Cancelled')
+             || (resource.data.status == 'Out for delivery' && request.resource.data.status == 'Delivered')));
+      allow delete: if false;
+    }
+
+    match /chats/{uid} {
+      allow read, write: if isSeller() || isMe(uid);
+      match /messages/{mid} {
+        allow read: if isSeller() || isMe(uid);
+        allow create: if (isSeller() && request.resource.data.from == 'seller')
+          || (isMe(uid) && request.resource.data.from in ['customer', 'auto']);
+        allow update, delete: if false;
+      }
+    }
+  }
+}
